@@ -39,6 +39,15 @@ let shots = 0, failed = 0, unstable = 0;
 async function capture(page, name, fullPage = true) {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForFunction(() => !document.querySelector(".v-progress-circular, .v-progress-linear--active, .v-skeleton-loader"), null, { timeout: 15000 }).catch(() => {});
+  // Scroll through the page so lazy images below the fold load, then wait for every image.
+  await page.evaluate(async () => {
+    for (let y = 0; y < document.documentElement.scrollHeight; y += window.innerHeight) {
+      window.scrollTo(0, y);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    window.scrollTo(0, 0);
+  });
+  await page.waitForFunction(() => [...document.images].every((img) => img.complete) && !document.querySelector(".v-img__placeholder"), null, { timeout: 15000 }).catch(() => {});
   await page.waitForTimeout(400);
   // Like Playwright's toHaveScreenshot: capture until two shots in a row match.
   const shot = () => page.screenshot({ fullPage, animations: "disabled", caret: "hide" });
