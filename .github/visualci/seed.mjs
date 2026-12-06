@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 // Fills a fresh Mealie with the same recipes, labels, shopping list, cookbook and
 // meal plan on every run, so the screenshots only change when the frontend does.
 const BASE = process.env.MEALIE_URL || "http://localhost:9000";
@@ -21,19 +22,31 @@ const login = await fetch(BASE + "/api/auth/token", {
 const { access_token: token } = await login.json();
 const call = (m, p, b) => api(m, p, b, token);
 
-const tags = {};
-for (const name of ["Quick", "Vegetarian", "Breakfast", "Baking", "Make Ahead", "Weeknight"]) {
-  tags[name] = await call("POST", "/api/organizers/tags", { name });
+// Mealie gives each new user one of three avatars at random: use the first one every time.
+const me = await call("GET", "/api/users/self");
+const form = new FormData();
+form.append("profile", new Blob([readFileSync(new URL("../../mealie/assets/users/random_1.webp", import.meta.url))], { type: "image/webp" }), "profile.webp");
+const upload = await fetch(`${BASE}/api/users/${me.id}/image`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: form });
+if (!upload.ok) throw new Error(`avatar upload: ${upload.status} ${await upload.text()}`);
+
+// Mealie lists a recipe's tags, categories and tools in the order of their random
+// UUIDs. Recreate each one until its UUID sorts after the previous one, so the
+// order on the page is the same on every run.
+async function createInOrder(path, names, extra = {}) {
+  const made = {};
+  let last = "";
+  for (const name of names) {
+    for (;;) {
+      const item = await call("POST", path, { name, ...extra });
+      if (item.id.replaceAll("-", "") > last) { last = item.id.replaceAll("-", ""); made[name] = item; break; }
+      await call("DELETE", `${path}/${item.id}`);
+    }
+  }
+  return made;
 }
-const cats = {};
-for (const name of ["Breakfast", "Dinner", "Dessert", "Soup", "Bread"]) {
-  cats[name] = await call("POST", "/api/organizers/categories", { name });
-}
-const tools = {};
-for (const name of ["Dutch Oven", "Stand Mixer", "Sheet Pan", "Blender"]) {
-  tools[name] = await call("POST", "/api/organizers/tools", { name, householdsWithTool: ["family"] }).catch(() =>
-    call("POST", "/api/organizers/tools", { name }));
-}
+const tags = await createInOrder("/api/organizers/tags", ["Baking", "Breakfast", "Make Ahead", "Quick", "Vegetarian", "Weeknight"]);
+const cats = await createInOrder("/api/organizers/categories", ["Bread", "Breakfast", "Dessert", "Dinner", "Soup"]);
+const tools = await createInOrder("/api/organizers/tools", ["Blender", "Dutch Oven", "Sheet Pan", "Stand Mixer"]);
 
 const ing = (...notes) => notes.map((note) => ({ note, display: note, disableAmount: true, quantity: 0 }));
 const steps = (...texts) => texts.map((text) => ({ text, title: "", ingredientReferences: [] }));
