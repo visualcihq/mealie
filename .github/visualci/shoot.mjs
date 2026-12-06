@@ -65,20 +65,40 @@ async function capture(page, name, fullPage = true) {
   shots++;
 }
 
+async function openContext(scheme, viewport, locale) {
+  const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme: scheme, reducedMotion: "reduce", locale, timezoneId: "UTC" });
+  await context.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const style = document.createElement("style");
+      style.textContent = "*,*::before,*::after{transition:none!important;animation:none!important;caret-color:transparent!important}";
+      document.head.append(style);
+    });
+    let seed = 42;
+    Math.random = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  });
+  await context.route("**/*", (route) => (route.request().url().startsWith(BASE) || route.request().url().startsWith("data:") ? route.continue() : route.abort()));
+  await context.clock.setFixedTime(new Date("2026-01-15T10:00:00Z"));
+  return context;
+}
+
+async function signIn(page) {
+  // Logging in through the API sets the session cookie for the page as well.
+  const login = await page.request.post(BASE + "/api/auth/token", { form: { username: "changeme@example.com", password: "MyPassword" } });
+  if (!login.ok()) throw new Error(`login failed: ${login.status()}`);
+}
+
+async function shootPages(page, prefix, list) {
+  for (const [name, path] of list) {
+    try {
+      await page.goto(BASE + path, { waitUntil: "networkidle", timeout: 60000 });
+      await capture(page, `${prefix}/${name}`);
+    } catch (error) { failed++; console.log(`failed ${prefix}/${name}: ${error.message.split("\n")[0]}`); }
+  }
+}
+
 for (const scheme of ["light", "dark"]) {
   for (const [size, viewport] of Object.entries(viewports)) {
-    const context = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme: scheme, reducedMotion: "reduce", locale: "en-US", timezoneId: "UTC" });
-    await context.addInitScript(() => {
-      document.addEventListener("DOMContentLoaded", () => {
-        const style = document.createElement("style");
-        style.textContent = "*,*::before,*::after{transition:none!important;animation:none!important;caret-color:transparent!important}";
-        document.head.append(style);
-      });
-      let seed = 42;
-      Math.random = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
-    });
-    await context.route("**/*", (route) => (route.request().url().startsWith(BASE) || route.request().url().startsWith("data:") ? route.continue() : route.abort()));
-    await context.clock.setFixedTime(new Date("2026-01-15T10:00:00Z"));
+    const context = await openContext(scheme, viewport, "en-US");
     const page = await context.newPage();
 
     try {
@@ -86,16 +106,8 @@ for (const scheme of ["light", "dark"]) {
       await capture(page, `${scheme}/${size}/login`);
     } catch (error) { failed++; console.log(`failed login: ${error.message.split("\n")[0]}`); }
 
-    // Logging in through the API sets the session cookie for the page as well.
-    const login = await page.request.post(BASE + "/api/auth/token", { form: { username: "changeme@example.com", password: "MyPassword" } });
-    if (!login.ok()) throw new Error(`login failed: ${login.status()}`);
-
-    for (const [name, path] of pages) {
-      try {
-        await page.goto(BASE + path, { waitUntil: "networkidle", timeout: 60000 });
-        await capture(page, `${scheme}/${size}/${name}`);
-      } catch (error) { failed++; console.log(`failed ${name}: ${error.message.split("\n")[0]}`); }
-    }
+    await signIn(page);
+    await shootPages(page, `${scheme}/${size}`, pages);
     if (size === "desktop") {
       for (const slug of prints) {
         try {
@@ -108,6 +120,15 @@ for (const scheme of ["light", "dark"]) {
     }
     await context.close();
   }
+}
+
+// Longer translations break layouts first: Dutch on a small 360 px phone.
+{
+  const context = await openContext("light", { width: 360, height: 740 }, "nl-NL");
+  const page = await context.newPage();
+  await signIn(page);
+  await shootPages(page, "nl/phone-360", pages.filter(([name]) => name === "recipes" || name.startsWith("recipe/") || name === "shopping-list"));
+  await context.close();
 }
 await browser.close();
 console.log(`${shots} screenshots, ${failed} failed, ${unstable} extra captures until two matched`);
