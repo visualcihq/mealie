@@ -39,15 +39,26 @@ let shots = 0, failed = 0, unstable = 0;
 async function capture(page, name, fullPage = true) {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForFunction(() => !document.querySelector(".v-progress-circular, .v-progress-linear--active, .v-skeleton-loader"), null, { timeout: 15000 }).catch(() => {});
-  // Scroll through the page so lazy images below the fold load, then wait for every image.
-  await page.evaluate(async () => {
-    for (let y = 0; y < document.documentElement.scrollHeight; y += window.innerHeight) {
-      window.scrollTo(0, y);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    window.scrollTo(0, 0);
+  // Vuetify's v-img adds its <img> only once it scrolls into view, so scroll through
+  // the page until every v-img has a loaded image.
+  // Images that can't come into view (a closed drawer, hidden in print) are skipped.
+  const allLoaded = () => [...document.querySelectorAll(".v-img")].every((v) => {
+    const box = v.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0 || box.right <= 0 || box.left >= window.innerWidth) return true;
+    const img = v.querySelector("img.v-img__img");
+    return img && img.complete;
   });
-  await page.waitForFunction(() => [...document.images].every((img) => img.complete) && !document.querySelector(".v-img__placeholder"), null, { timeout: 15000 }).catch(() => {});
+  for (let pass = 0; pass < 3 && !(await page.evaluate(allLoaded)); pass++) {
+    await page.evaluate(async () => {
+      for (let y = 0; y < document.documentElement.scrollHeight; y += window.innerHeight / 2) {
+        window.scrollTo(0, y);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+    });
+    await page.waitForFunction(allLoaded, null, { timeout: 5000 }).catch(() => {});
+  }
+  if (!(await page.evaluate(allLoaded))) console.log(`${name}: some images did not load`);
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(400);
   // Like Playwright's toHaveScreenshot: capture until two shots in a row match.
   const shot = () => page.screenshot({ fullPage, animations: "disabled", caret: "hide" });
