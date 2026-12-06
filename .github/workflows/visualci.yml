@@ -1,0 +1,49 @@
+name: VisualCI
+
+on:
+  push:
+    branches: [mealie-next]
+  pull_request:
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the Mealie image
+        uses: docker/build-push-action@v6
+        with:
+          file: ./docker/Dockerfile
+          context: .
+          target: production
+          load: true
+          tags: mealie:visualci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start Mealie
+        run: |
+          docker run -d --name mealie --network host -e TZ=UTC mealie:visualci
+          for _ in $(seq 1 120); do
+            curl -fsS http://localhost:9000/api/app/about > /dev/null && exit 0
+            sleep 1
+          done
+          docker logs mealie
+          exit 1
+
+      - name: Add the demo data
+        run: echo "SEED=$(node .github/visualci/seed.mjs)" >> "$GITHUB_ENV"
+
+      - name: Take screenshots
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" playwright-core@1.57.0 > /dev/null
+          PLAYWRIGHT_DIR="$RUNNER_TEMP/pw/node_modules" node .github/visualci/shoot.mjs
+
+      - uses: DocSpring/visualci/clients/github-action@v0.2.33
+        with:
+          token: ${{ secrets.VISUALCI_TOKEN }}
+          upload: visualci-out
